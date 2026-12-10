@@ -10,7 +10,7 @@ builder.Services.AddSwaggerGen();
 
 builder.Services.AddDataAccess(builder.Configuration);
 builder.Services.AddBusinessServices(builder.Configuration, builder.Environment);
-builder.Services.AddJwtAuthentication(builder.Configuration);
+builder.Services.AddJwtAuthentication(builder.Configuration, builder.Environment);
 builder.Services.AddEcoVisionCors(builder.Configuration);
 
 builder.Services.AddRateLimiter(o =>

@@ -1,6 +1,49 @@
-.vs/
+# =============================================================================
+# EcoVision BackEnd .gitignore
+# Keeps Database/*.sql and .agents/rules/ tracked while ignoring secrets,
+# local config overrides, IDE/build caches, test outputs, and SQL binaries.
+# =============================================================================
+
+# Build outputs & caches
 **/bin/
 **/obj/
+logs/
+*.cache
+
+# Visual Studio & VS Code
+.vs/
 *.user
 *.suo
-*.cache
+*.userosscache
+*.sln.docstates
+.vscode/*
+!.vscode/extensions.json
+!.vscode/settings.json
+
+# Test & coverage outputs
+TestResults/
+*.trx
+coverage*/
+
+# Secrets, certificates & local configuration overrides
+appsettings.Development.json
+appsettings.Local.json
+appsettings.*.local.json
+secrets.json
+.env
+.env.*
+*.pfx
+*.p12
+*.pem
+*.key
+*.crt
+*.cer
+
+# SQL Server binary & backup artifacts (keep Database/*.sql tracked)
+*.mdf
+*.ldf
+*.bak
+*.dacpac
+!Database/*.sql
+!.agents/rules/
+!.agents/rules/**

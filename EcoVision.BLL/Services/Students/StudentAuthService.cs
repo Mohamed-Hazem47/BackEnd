@@ -4,7 +4,7 @@ using EcoVision.BLL.Exceptions;
 using EcoVision.BLL.Interfaces;
 using EcoVision.BLL.Services.Common;
 using EcoVision.BLL.Settings;
-using EcoVision.DAL.Repositories.Students;
+using EcoVision.DAL.Repositories.Interfaces;
 using EcoVision.DAL.UnitOfWorks;
 using EcoVision.Models.Constants;
 using EcoVision.Models.Entities;
@@ -14,11 +14,11 @@ using static EcoVision.BLL.Validators.Common.ValidatorExtensions;
 
 namespace EcoVision.BLL.Services.Students;
 
-// Handles sessions: login, refresh, logout. Registration and password reset live elsewhere.
+// Handles sessions for standard users (Role = "User"): login, refresh, logout.
 public class StudentAuthService : IStudentAuthService
 {
-    private readonly IStudentRepository _students;
-    private readonly IStudentRefreshTokenRepository _refreshTokens;
+    private readonly IUserRepository _users;
+    private readonly IAuthTokenRepository _authTokens;
     private readonly IUnitOfWork _uow;
     private readonly IPasswordService _passwords;
     private readonly IJwtTokenGenerator _jwt;
@@ -28,13 +28,13 @@ public class StudentAuthService : IStudentAuthService
     private readonly IValidator<StudentRefreshTokenDto> _refreshValidator;
 
     public StudentAuthService(
-        IStudentRepository students, IStudentRefreshTokenRepository refreshTokens,
+        IUserRepository users, IAuthTokenRepository authTokens,
         IUnitOfWork uow, IPasswordService passwords, IJwtTokenGenerator jwt,
         IRefreshTokenService refreshService, IOptions<JwtSettings> jwtSettings,
         IValidator<StudentLoginDto> loginValidator,
         IValidator<StudentRefreshTokenDto> refreshValidator)
     {
-        _students = students; _refreshTokens = refreshTokens; _uow = uow;
+        _users = users; _authTokens = authTokens; _uow = uow;
         _passwords = passwords; _jwt = jwt; _refreshService = refreshService;
         _jwtSettings = jwtSettings.Value;
         _loginValidator = loginValidator; _refreshValidator = refreshValidator;
@@ -45,17 +45,17 @@ public class StudentAuthService : IStudentAuthService
         dto = dto with { Email = NormalizeEmail(dto.Email) };
         await _loginValidator.ValidateAndThrowAsync(dto, ct);
 
-        var student = await _students.GetByEmailAsync(dto.Email, ct);
+        var user = await _users.GetByEmailAndRoleAsync(dto.Email, RoleNames.User, ct);
 
-        // Always verify, even when the student is null, to keep response times similar
-        var passwordOk = _passwords.Verify(dto.Password, student?.PasswordHash);
+        // Always verify, even when the user is null, to keep response times similar
+        var passwordOk = _passwords.Verify(dto.Password, user?.PasswordHash);
 
         // One generic error for every failure reason, so we don't reveal which part was wrong
-        if (student is null || !student.IsActive || !passwordOk)
+        if (user is null || !user.IsActive || user.DeletedAt is not null || !passwordOk)
             throw new InvalidCredentialsException();
 
-        student.LastLoginAtUtc = DateTime.UtcNow;
-        var result = await IssueTokensAsync(student, ct);
+        user.LastLoginAt = DateTime.UtcNow;
+        var result = await IssueTokensAsync(user, ct);
         await _uow.SaveChangesAsync(ct);
         return result;
     }
@@ -65,28 +65,31 @@ public class StudentAuthService : IStudentAuthService
         dto = dto with { RefreshToken = (dto.RefreshToken ?? "").Trim() };
         await _refreshValidator.ValidateAndThrowAsync(dto, ct);
 
-        var stored = await _refreshTokens.GetByHashAsync(_refreshService.Hash(dto.RefreshToken), ct);
-        if (stored is null) throw new InvalidRefreshTokenException();
+        var stored = await _authTokens.GetByHashAsync(
+            _refreshService.Hash(dto.RefreshToken), AuthTokenTypes.Refresh, ct);
+        if (stored is null || stored.User.Role != RoleNames.User)
+            throw new InvalidRefreshTokenException();
 
-        var student = stored.Student;
+        var user = stored.User;
         var now = DateTime.UtcNow;
 
         // A revoked token being used again probably means it was stolen.
         // Kill every session for this user, not just this token.
-        if (stored.RevokedAtUtc is not null)
+        if (stored.IsRevoked || stored.RevokedAt is not null)
         {
-            student.SecurityStamp = StampGenerator.New();
-            await _refreshTokens.RevokeAllAsync(student.Id, now, ct);
+            user.SecurityStamp = StampGenerator.New();
+            await _authTokens.RevokeAllByTypeAsync(user.UserId, AuthTokenTypes.Refresh, now, ct);
             await _uow.SaveChangesAsync(ct);
             throw new InvalidRefreshTokenException();
         }
 
-        if (stored.ExpiresAtUtc <= now || !student.IsActive)
+        if (stored.ExpiresAt <= now || !user.IsActive || user.DeletedAt is not null)
             throw new InvalidRefreshTokenException();
 
         // Rotation: each refresh token works exactly once, then a new pair is issued
-        stored.RevokedAtUtc = now;
-        var result = await IssueTokensAsync(student, ct);
+        stored.IsRevoked = true;
+        stored.RevokedAt = now;
+        var result = await IssueTokensAsync(user, ct);
         await _uow.SaveChangesAsync(ct);
         return result;
     }
@@ -96,47 +99,49 @@ public class StudentAuthService : IStudentAuthService
         dto = dto with { RefreshToken = (dto.RefreshToken ?? "").Trim() };
         await _refreshValidator.ValidateAndThrowAsync(dto, ct);
 
-        var stored = await _refreshTokens.GetByHashAsync(_refreshService.Hash(dto.RefreshToken), ct);
+        var stored = await _authTokens.GetByHashAsync(
+            _refreshService.Hash(dto.RefreshToken), AuthTokenTypes.Refresh, ct);
 
         // Idempotent: logging out twice (or with an unknown token) is not an error
-        if (stored is null || stored.RevokedAtUtc is not null) return;
+        if (stored is null || stored.User.Role != RoleNames.User || stored.IsRevoked) return;
 
-        stored.RevokedAtUtc = DateTime.UtcNow;
+        stored.IsRevoked = true;
+        stored.RevokedAt = DateTime.UtcNow;
         await _uow.SaveChangesAsync(ct);
     }
 
     public async Task LogoutAllAsync(Guid studentId, CancellationToken ct = default)
     {
-        var student = await _students.GetByIdAsync(studentId, ct);
-        if (student is null) return;
+        var user = await _users.GetByIdAsync(studentId, ct);
+        if (user is null || user.Role != RoleNames.User) return;
 
         // New stamp invalidates all existing access tokens immediately,
         // and revoking the refresh tokens stops new ones from being minted.
-        student.SecurityStamp = StampGenerator.New();
-        await _refreshTokens.RevokeAllAsync(student.Id, DateTime.UtcNow, ct);
+        user.SecurityStamp = StampGenerator.New();
+        await _authTokens.RevokeAllByTypeAsync(user.UserId, AuthTokenTypes.Refresh, DateTime.UtcNow, ct);
         await _uow.SaveChangesAsync(ct);
     }
 
-    // Builds an access token + refresh token pair. The caller is responsible for saving.
-    private async Task<AuthResultDto> IssueTokensAsync(Student student, CancellationToken ct)
+    private async Task<AuthResultDto> IssueTokensAsync(User user, CancellationToken ct)
     {
-        var access = _jwt.Generate(student.Id, student.Name, student.Email,
-                                   RoleNames.Student, student.SecurityStamp);
+        var access = _jwt.Generate(user.UserId, user.FullName, user.Email,
+                                   RoleNames.User, user.SecurityStamp);
 
         var (token, hash) = _refreshService.Create();
-        var expires = DateTime.UtcNow.AddDays(_jwtSettings.RefreshTokenExpiryDays);
+        var now = DateTime.UtcNow;
+        var expires = now.AddDays(_jwtSettings.RefreshTokenExpiryDays);
 
-        // Only the hash is stored. The raw token goes back to the client once and is never saved.
-        await _refreshTokens.AddAsync(new StudentRefreshToken
+        await _authTokens.AddAsync(new AuthToken
         {
-            Id = Guid.NewGuid(),
-            StudentId = student.Id,
+            UserId = user.UserId,
+            TokenType = AuthTokenTypes.Refresh,
             TokenHash = hash,
-            CreatedAtUtc = DateTime.UtcNow,
-            ExpiresAtUtc = expires
+            CreatedAt = now,
+            ExpiresAt = expires,
+            IsRevoked = false
         }, ct);
 
         return new AuthResultDto(access.Token, access.ExpiresAtUtc, token, expires,
-                                 student.Name, RoleNames.Student);
+                                 user.FullName, RoleNames.User);
     }
 }

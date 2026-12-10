@@ -52,7 +52,7 @@ public class StudentAuthController : ControllerBase
     }
 
     // Ends every session for the current student, on every device
-    [Authorize(Roles = RoleNames.Student)]
+    [Authorize(Roles = RoleNames.User)]
     [HttpPost("logout-all")]
     public async Task<IActionResult> LogoutAll(CancellationToken ct)
     {
@@ -81,7 +81,7 @@ public class StudentAuthController : ControllerBase
     }
 
     // Handy for checking that a token works and the role check is enforced
-    [Authorize(Roles = RoleNames.Student)]
+    [Authorize(Roles = RoleNames.User)]
     [HttpGet("ping")]
     public IActionResult Ping() => Ok("Hello student");
 

@@ -6,6 +6,7 @@ using EcoVision.BLL.Services.Students;
 using EcoVision.BLL.Tests.Fakes;
 using EcoVision.BLL.Validators.Admins;
 using EcoVision.BLL.Validators.Students;
+using EcoVision.Models.Constants;
 using EcoVision.Models.Entities;
 using FluentValidation;
 
@@ -14,12 +15,12 @@ namespace EcoVision.BLL.Tests.Services;
 public class RegistrationAndSeedServiceTests
 {
     [Fact]
-    public async Task RegisterAsync_NormalizesAndPersistsNewStudent()
+    public async Task RegisterAsync_NormalizesAndPersistsNewUser()
     {
-        var students = new FakeStudentRepository();
+        var users = new FakeUserRepository();
         var uow = new FakeUnitOfWork();
         var passwords = new FakePasswordService();
-        var service = new StudentRegistrationService(students, uow, passwords, new StudentRegisterDtoValidator());
+        var service = new StudentRegistrationService(users, uow, passwords, new StudentRegisterDtoValidator());
 
         await service.RegisterAsync(new StudentRegisterDto(
             "  Ahmed   Hassan ",
@@ -27,9 +28,10 @@ public class RegistrationAndSeedServiceTests
             "Strong123",
             "Strong123"));
 
-        var saved = Assert.Single(students.Students);
-        Assert.Equal("Ahmed Hassan", saved.Name);
+        var saved = Assert.Single(users.Users);
+        Assert.Equal("Ahmed Hassan", saved.FullName);
         Assert.Equal("ahmed.hassan@example.com", saved.Email);
+        Assert.Equal(RoleNames.User, saved.Role);
         Assert.Equal("hashed::Strong123", saved.PasswordHash);
         Assert.False(string.IsNullOrWhiteSpace(saved.SecurityStamp));
         Assert.Equal(1, uow.SaveChangesCallCount);
@@ -38,18 +40,19 @@ public class RegistrationAndSeedServiceTests
     [Fact]
     public async Task RegisterAsync_ThrowsConflictWhenEmailAlreadyExists()
     {
-        var students = new FakeStudentRepository();
-        students.Students.Add(new Student
+        var users = new FakeUserRepository();
+        users.Users.Add(new User
         {
-            Id = Guid.NewGuid(),
-            Name = "Existing Student",
+            UserId = Guid.NewGuid(),
+            FullName = "Existing Student",
             Email = "ahmed@example.com",
-            PasswordHash = "hashed::Strong123"
+            PasswordHash = "hashed::Strong123",
+            Role = RoleNames.User
         });
 
         var uow = new FakeUnitOfWork();
         var service = new StudentRegistrationService(
-            students, uow, new FakePasswordService(), new StudentRegisterDtoValidator());
+            users, uow, new FakePasswordService(), new StudentRegisterDtoValidator());
 
         await Assert.ThrowsAsync<ConflictException>(() => service.RegisterAsync(
             new StudentRegisterDto("Ahmed Hassan", "AHMED@example.com", "Strong123", "Strong123")));
@@ -61,7 +64,7 @@ public class RegistrationAndSeedServiceTests
     public async Task RegisterAsync_ThrowsValidationExceptionOnInvalidDto()
     {
         var service = new StudentRegistrationService(
-            new FakeStudentRepository(),
+            new FakeUserRepository(),
             new FakeUnitOfWork(),
             new FakePasswordService(),
             new StudentRegisterDtoValidator());
@@ -73,18 +76,19 @@ public class RegistrationAndSeedServiceTests
     [Fact]
     public async Task EnsureAdminExistsAsync_SeedsOnceAndSkipsDuplicates()
     {
-        var admins = new FakeAdminRepository();
+        var users = new FakeUserRepository();
         var uow = new FakeUnitOfWork();
-        var service = new AdminSeedService(admins, uow, new FakePasswordService(), new AdminCreateDtoValidator());
+        var service = new AdminSeedService(users, uow, new FakePasswordService(), new AdminCreateDtoValidator());
 
         var dto = new AdminCreateDto("  System   Admin ", "ADMIN@Example.com", "Strong123");
 
         await service.EnsureAdminExistsAsync(dto);
         await service.EnsureAdminExistsAsync(dto);
 
-        var seeded = Assert.Single(admins.Admins);
-        Assert.Equal("System Admin", seeded.Name);
+        var seeded = Assert.Single(users.Users);
+        Assert.Equal("System Admin", seeded.FullName);
         Assert.Equal("admin@example.com", seeded.Email);
+        Assert.Equal(RoleNames.Admin, seeded.Role);
         Assert.Equal(1, uow.SaveChangesCallCount);
     }
 }

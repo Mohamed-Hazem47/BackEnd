@@ -1,72 +1,67 @@
-using EcoVision.BLL.DTOs.Common;
 using EcoVision.BLL.Interfaces;
-using EcoVision.DAL.Repositories.Admins;
-using EcoVision.DAL.Repositories.Students;
+using EcoVision.DAL.Repositories.Interfaces;
 using EcoVision.DAL.UnitOfWorks;
 using EcoVision.Models.Entities;
 
 namespace EcoVision.BLL.Tests.Fakes;
 
-internal sealed class FakeStudentRepository : IStudentRepository
+internal sealed class FakeUserRepository : IUserRepository
 {
-    public List<Student> Students { get; } = [];
+    public List<User> Users { get; } = [];
 
-    public Task<Student?> GetByIdAsync(Guid id, CancellationToken ct = default)
-        => Task.FromResult(Students.FirstOrDefault(s => s.Id == id));
+    public Task<User?> GetByIdAsync(Guid userId, CancellationToken ct = default)
+        => Task.FromResult(Users.FirstOrDefault(u => u.UserId == userId && u.DeletedAt is null));
 
-    public Task<Student?> GetByEmailAsync(string email, CancellationToken ct = default)
-        => Task.FromResult(Students.FirstOrDefault(s => s.Email == email));
+    public Task<User?> GetByIdAsNoTrackingAsync(Guid userId, CancellationToken ct = default)
+        => GetByIdAsync(userId, ct);
+
+    public Task<User?> GetByEmailAsync(string email, CancellationToken ct = default)
+        => Task.FromResult(Users.FirstOrDefault(u => u.Email == email && u.DeletedAt is null));
+
+    public Task<User?> GetByEmailAndRoleAsync(string email, string role, CancellationToken ct = default)
+        => Task.FromResult(Users.FirstOrDefault(u => u.Email == email && u.Role == role && u.DeletedAt is null));
 
     public Task<bool> EmailExistsAsync(string email, CancellationToken ct = default)
-        => Task.FromResult(Students.Any(s => s.Email == email));
+        => Task.FromResult(Users.Any(u => u.Email == email));
 
-    public Task AddAsync(Student student, CancellationToken ct = default)
+    public Task AddAsync(User user, CancellationToken ct = default)
     {
-        Students.Add(student);
+        Users.Add(user);
         return Task.CompletedTask;
     }
 }
 
-internal sealed class FakeStudentRefreshTokenRepository : IStudentRefreshTokenRepository
+internal sealed class FakeAuthTokenRepository : IAuthTokenRepository
 {
-    public List<StudentRefreshToken> Tokens { get; } = [];
+    private long _nextId = 1;
+    public List<AuthToken> Tokens { get; } = [];
 
-    public Task<StudentRefreshToken?> GetByHashAsync(string tokenHash, CancellationToken ct = default)
-        => Task.FromResult(Tokens.FirstOrDefault(t => t.TokenHash == tokenHash));
+    public Task<AuthToken?> GetByHashAsync(string tokenHash, string tokenType, CancellationToken ct = default)
+        => Task.FromResult(Tokens.FirstOrDefault(t => t.TokenHash == tokenHash && t.TokenType == tokenType));
 
-    public Task AddAsync(StudentRefreshToken token, CancellationToken ct = default)
+    public Task<AuthToken?> GetLatestActiveByUserAndTypeAsync(
+        Guid userId, string tokenType, CancellationToken ct = default)
+        => Task.FromResult(Tokens
+            .Where(t => t.UserId == userId && t.TokenType == tokenType && !t.IsRevoked)
+            .OrderByDescending(t => t.CreatedAt)
+            .FirstOrDefault());
+
+    public Task AddAsync(AuthToken token, CancellationToken ct = default)
     {
+        if (token.TokenId == 0) token.TokenId = _nextId++;
         Tokens.Add(token);
         return Task.CompletedTask;
     }
 
-    public Task RevokeAllAsync(Guid studentId, DateTime nowUtc, CancellationToken ct = default)
+    public Task RevokeAllByTypeAsync(
+        Guid userId, string tokenType, DateTime revokedAtUtc, CancellationToken ct = default)
     {
-        foreach (var token in Tokens.Where(t => t.StudentId == studentId && t.RevokedAtUtc is null))
+        foreach (var token in Tokens.Where(t => t.UserId == userId && t.TokenType == tokenType && !t.IsRevoked))
         {
-            token.RevokedAtUtc = nowUtc;
+            token.IsRevoked = true;
+            token.RevokedAt = revokedAtUtc;
         }
 
-        return Task.CompletedTask;
-    }
-}
-
-internal sealed class FakeAdminRepository : IAdminRepository
-{
-    public List<Admin> Admins { get; } = [];
-
-    public Task<Admin?> GetByIdAsync(Guid id, CancellationToken ct = default)
-        => Task.FromResult(Admins.FirstOrDefault(a => a.Id == id));
-
-    public Task<Admin?> GetByEmailAsync(string email, CancellationToken ct = default)
-        => Task.FromResult(Admins.FirstOrDefault(a => a.Email == email));
-
-    public Task<bool> EmailExistsAsync(string email, CancellationToken ct = default)
-        => Task.FromResult(Admins.Any(a => a.Email == email));
-
-    public Task AddAsync(Admin admin, CancellationToken ct = default)
-    {
-        Admins.Add(admin);
         return Task.CompletedTask;
     }
 }

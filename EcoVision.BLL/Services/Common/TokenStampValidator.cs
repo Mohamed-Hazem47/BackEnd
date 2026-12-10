@@ -1,8 +1,7 @@
 using System.Security.Cryptography;
 using System.Text;
 using EcoVision.BLL.Interfaces;
-using EcoVision.DAL.Repositories.Admins;
-using EcoVision.DAL.Repositories.Students;
+using EcoVision.DAL.Repositories.Interfaces;
 using EcoVision.Models.Constants;
 
 namespace EcoVision.BLL.Services.Common;
@@ -11,30 +10,21 @@ namespace EcoVision.BLL.Services.Common;
 // (password reset, logout-all, deactivated account) instead of waiting for expiry.
 public class TokenStampValidator : ITokenStampValidator
 {
-    private readonly IStudentRepository _students;
-    private readonly IAdminRepository _admins;
+    private readonly IUserRepository _users;
 
-    public TokenStampValidator(IStudentRepository students, IAdminRepository admins)
-    { _students = students; _admins = admins; }
+    public TokenStampValidator(IUserRepository users)
+        => _users = users;
 
     public async Task<bool> IsValidAsync(string? role, string? userId, string? stamp, CancellationToken ct = default)
     {
         if (!Guid.TryParse(userId, out var id) || string.IsNullOrEmpty(stamp)) return false;
 
-        // The role claim decides which table to look in
-        if (role == RoleNames.Student)
-        {
-            var s = await _students.GetByIdAsync(id, ct);
-            return s is { IsActive: true } && SameStamp(s.SecurityStamp, stamp);
-        }
+        if (role != RoleNames.User && role != RoleNames.Admin) return false;
 
-        if (role == RoleNames.Admin)
-        {
-            var a = await _admins.GetByIdAsync(id, ct);
-            return a is { IsActive: true } && SameStamp(a.SecurityStamp, stamp);
-        }
-
-        return false;
+        var user = await _users.GetByIdAsNoTrackingAsync(id, ct);
+        return user is { IsActive: true, DeletedAt: null }
+               && user.Role == role
+               && SameStamp(user.SecurityStamp, stamp);
     }
 
     private static bool SameStamp(string a, string b)

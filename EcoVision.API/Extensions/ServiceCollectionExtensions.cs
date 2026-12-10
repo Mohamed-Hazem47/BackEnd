@@ -7,8 +7,8 @@ using EcoVision.BLL.Services.Students;
 using EcoVision.BLL.Settings;
 using EcoVision.BLL.Validators.Students;
 using EcoVision.DAL.Context;
-using EcoVision.DAL.Repositories.Admins;
-using EcoVision.DAL.Repositories.Students;
+using EcoVision.DAL.Repositories;
+using EcoVision.DAL.Repositories.Interfaces;
 using EcoVision.DAL.UnitOfWorks;
 using FluentValidation;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
@@ -27,10 +27,14 @@ public static class ServiceCollectionExtensions
                            // Migrations live in the DAL project, not in the API
                            sql => sql.MigrationsAssembly("EcoVision.DAL")));
 
-        s.AddScoped<IStudentRepository, StudentRepository>();
-        s.AddScoped<IStudentRefreshTokenRepository, StudentRefreshTokenRepository>();
-        s.AddScoped<IAdminRepository, AdminRepository>();
-        s.AddScoped<IAdminRefreshTokenRepository, AdminRefreshTokenRepository>();
+        s.AddScoped<IUserRepository, UserRepository>();
+        s.AddScoped<IAuthTokenRepository, AuthTokenRepository>();
+        s.AddScoped<IEmissionFactorRepository, EmissionFactorRepository>();
+        s.AddScoped<IMediaSubmissionRepository, MediaSubmissionRepository>();
+        s.AddScoped<ICarbonCalculationRepository, CarbonCalculationRepository>();
+        s.AddScoped<IDailyMeterReadingRepository, DailyMeterReadingRepository>();
+        s.AddScoped<IMonthlyUtilityBillRepository, MonthlyUtilityBillRepository>();
+        s.AddScoped<IAuditLogRepository, AuditLogRepository>();
         s.AddScoped<IUnitOfWork, UnitOfWork>();
         return s;
     }
@@ -72,14 +76,31 @@ public static class ServiceCollectionExtensions
         return s;
     }
 
-    public static IServiceCollection AddJwtAuthentication(this IServiceCollection s, IConfiguration c)
+    public static IServiceCollection AddJwtAuthentication(
+        this IServiceCollection s, IConfiguration c, IHostEnvironment env)
     {
         var jwt = c.GetSection(JwtSettings.SectionName).Get<JwtSettings>()
                   ?? throw new InvalidOperationException("Jwt settings are missing.");
 
-        // Fail fast at startup rather than running with a weak or missing key
-        if (string.IsNullOrWhiteSpace(jwt.Key) || jwt.Key.Length < 32)
-            throw new InvalidOperationException("Jwt:Key must be at least 32 characters.");
+        var configHint = env.IsDevelopment()
+            ? "Set it locally with: dotnet user-secrets set \"Jwt:Key\" \"<32+ char secret>\" --project EcoVision.API"
+            : "Configure it via environment variables or your secret manager.";
+
+        // Fail fast at startup rather than running with a missing, weak, or placeholder key
+        if (IsMissingOrPlaceholder(jwt.Key) || jwt.Key.Length < 32)
+            throw new InvalidOperationException(
+                $"Jwt:Key must be at least 32 characters and not a placeholder value. {configHint}");
+
+        if (!env.IsDevelopment())
+        {
+            if (IsMissingOrPlaceholder(c["InternalApiKey"]))
+                throw new InvalidOperationException(
+                    "InternalApiKey must be configured and not a placeholder value outside Development.");
+
+            if (IsMissingOrPlaceholder(c["AiApiSettings:ApiKey"]))
+                throw new InvalidOperationException(
+                    "AiApiSettings:ApiKey must be configured and not a placeholder value outside Development.");
+        }
 
         s.AddAuthentication(JwtBearerDefaults.AuthenticationScheme).AddJwtBearer(o =>
         {
@@ -134,4 +155,9 @@ public static class ServiceCollectionExtensions
 
         return s;
     }
+
+    private static bool IsMissingOrPlaceholder(string? value)
+        => string.IsNullOrWhiteSpace(value)
+           || value.StartsWith("replace-", StringComparison.OrdinalIgnoreCase)
+           || value.StartsWith("YOUR_", StringComparison.OrdinalIgnoreCase);
 }

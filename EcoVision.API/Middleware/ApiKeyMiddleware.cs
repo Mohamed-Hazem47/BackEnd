@@ -9,7 +9,6 @@ public class ApiKeyMiddleware
 {
     public const string HeaderName = "X-Api-Key";
     private const string InternalPathPrefix = "/api/v1/internal";
-    private const string PlaceholderKey = "replace-me";
 
     private readonly RequestDelegate _next;
     private readonly IConfiguration _config;
@@ -35,7 +34,8 @@ public class ApiKeyMiddleware
 
         var expectedKey = _config["InternalApiKey"];
         if (string.IsNullOrWhiteSpace(expectedKey) ||
-            string.Equals(expectedKey, PlaceholderKey, StringComparison.Ordinal))
+            expectedKey.StartsWith("replace-", StringComparison.OrdinalIgnoreCase) ||
+            expectedKey.StartsWith("YOUR_", StringComparison.OrdinalIgnoreCase))
         {
             _logger.LogError("InternalApiKey is missing or still set to the default placeholder.");
             ctx.Response.StatusCode = StatusCodes.Status500InternalServerError;

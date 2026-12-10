@@ -3,8 +3,10 @@ using EcoVision.BLL.Exceptions;
 using EcoVision.BLL.Interfaces;
 using EcoVision.BLL.Services.Common;
 using EcoVision.BLL.Settings;
-using EcoVision.DAL.Repositories.Admins;
+using EcoVision.DAL.Repositories.Interfaces;
 using EcoVision.DAL.UnitOfWorks;
+using EcoVision.Models.Constants;
+using EcoVision.Models.Entities;
 using FluentValidation;
 using Microsoft.Extensions.Options;
 using static EcoVision.BLL.Validators.Common.ValidatorExtensions;
@@ -13,8 +15,8 @@ namespace EcoVision.BLL.Services.Admins;
 
 public class AdminPasswordService : IAdminPasswordService
 {
-    private readonly IAdminRepository _admins;
-    private readonly IAdminRefreshTokenRepository _refreshTokens;
+    private readonly IUserRepository _users;
+    private readonly IAuthTokenRepository _authTokens;
     private readonly IUnitOfWork _uow;
     private readonly IPasswordService _passwords;
     private readonly IResetTokenService _tokens;
@@ -24,13 +26,13 @@ public class AdminPasswordService : IAdminPasswordService
     private readonly IValidator<AdminResetPasswordDto> _resetValidator;
 
     public AdminPasswordService(
-        IAdminRepository admins, IAdminRefreshTokenRepository refreshTokens,
+        IUserRepository users, IAuthTokenRepository authTokens,
         IUnitOfWork uow, IPasswordService passwords, IResetTokenService tokens,
         IEmailSender email, IOptions<PasswordResetSettings> resetSettings,
         IValidator<AdminForgotPasswordDto> forgotValidator,
         IValidator<AdminResetPasswordDto> resetValidator)
     {
-        _admins = admins; _refreshTokens = refreshTokens; _uow = uow;
+        _users = users; _authTokens = authTokens; _uow = uow;
         _passwords = passwords; _tokens = tokens; _email = email;
         _resetSettings = resetSettings.Value;
         _forgotValidator = forgotValidator; _resetValidator = resetValidator;
@@ -41,18 +43,29 @@ public class AdminPasswordService : IAdminPasswordService
         dto = dto with { Email = NormalizeEmail(dto.Email) };
         await _forgotValidator.ValidateAndThrowAsync(dto, ct);
 
-        var admin = await _admins.GetByEmailAsync(dto.Email, ct);
+        var admin = await _users.GetByEmailAndRoleAsync(dto.Email, RoleNames.Admin, ct);
 
         // Silent return so the endpoint never reveals whether an email exists
-        if (admin is null || !admin.IsActive) return;
+        if (admin is null || !admin.IsActive || admin.DeletedAt is not null) return;
+
+        var now = DateTime.UtcNow;
+        await _authTokens.RevokeAllByTypeAsync(admin.UserId, AuthTokenTypes.PasswordReset, now, ct);
 
         var (token, hash) = _tokens.Create();
-        admin.PasswordResetTokenHash = hash;
-        admin.PasswordResetTokenExpiresAtUtc = DateTime.UtcNow.AddMinutes(_resetSettings.TokenExpiryMinutes);
+        await _authTokens.AddAsync(new AuthToken
+        {
+            UserId = admin.UserId,
+            TokenType = AuthTokenTypes.PasswordReset,
+            TokenHash = hash,
+            CreatedAt = now,
+            ExpiresAt = now.AddMinutes(_resetSettings.TokenExpiryMinutes),
+            IsRevoked = false
+        }, ct);
+
         await _uow.SaveChangesAsync(ct);
 
         var link = $"{_resetSettings.AdminFrontendUrl}?email={Uri.EscapeDataString(admin.Email)}&token={token}";
-        await _email.SendPasswordResetAsync(admin.Email, admin.Name, link, ct);
+        await _email.SendPasswordResetAsync(admin.Email, admin.FullName, link, ct);
     }
 
     public async Task ResetPasswordAsync(AdminResetPasswordDto dto, CancellationToken ct = default)
@@ -60,21 +73,30 @@ public class AdminPasswordService : IAdminPasswordService
         dto = dto with { Email = NormalizeEmail(dto.Email), Token = (dto.Token ?? "").Trim() };
         await _resetValidator.ValidateAndThrowAsync(dto, ct);
 
-        var admin = await _admins.GetByEmailAsync(dto.Email, ct);
+        var admin = await _users.GetByEmailAndRoleAsync(dto.Email, RoleNames.Admin, ct);
+        var now = DateTime.UtcNow;
 
-        var valid = admin is { IsActive: true }
-                    && admin.PasswordResetTokenExpiresAtUtc > DateTime.UtcNow
-                    && _tokens.Matches(dto.Token, admin.PasswordResetTokenHash);
+        AuthToken? resetToken = null;
+        if (admin is { IsActive: true, DeletedAt: null })
+        {
+            resetToken = await _authTokens.GetLatestActiveByUserAndTypeAsync(
+                admin.UserId, AuthTokenTypes.PasswordReset, ct);
+        }
+
+        var valid = admin is { IsActive: true, DeletedAt: null }
+                    && resetToken is { IsRevoked: false }
+                    && resetToken.ExpiresAt > now
+                    && _tokens.Matches(dto.Token, resetToken.TokenHash);
 
         if (!valid) throw new InvalidResetTokenException();
 
         admin!.PasswordHash = _passwords.Hash(dto.NewPassword);
-        admin.PasswordResetTokenHash = null;
-        admin.PasswordResetTokenExpiresAtUtc = null;
+        resetToken!.IsRevoked = true;
+        resetToken.RevokedAt = now;
 
         // Log the admin out everywhere after a password change
         admin.SecurityStamp = StampGenerator.New();
-        await _refreshTokens.RevokeAllAsync(admin.Id, DateTime.UtcNow, ct);
+        await _authTokens.RevokeAllByTypeAsync(admin.UserId, AuthTokenTypes.Refresh, now, ct);
 
         await _uow.SaveChangesAsync(ct);
     }

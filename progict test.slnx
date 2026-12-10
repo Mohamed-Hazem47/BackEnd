@@ -1,5 +1,0 @@
-<Solution>
-  <Project Path="progict test.AppHost/progict test.AppHost.csproj" />
-  <Project Path="progict test.ServiceDefaults/progict test.ServiceDefaults.csproj" />
-  <Project Path="progict test/progict test.csproj" />
-</Solution>
